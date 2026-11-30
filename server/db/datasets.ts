@@ -1,3 +1,5 @@
+import { MSRIT_GRADE_REPORT_2022_ROWS } from './msritGradeReportData';
+
 export interface BuiltinDatasetSeed {
   id: string;
   name: string;
@@ -138,5 +140,14 @@ export const BUILTIN_DATASETS: BuiltinDatasetSeed[] = [
     description: 'Clinical study patient measurements across control and dosage arms including blood pressure, cholesterol, BMI, and outcome scores.',
     entityNoun: 'patient',
     rows: generateClinicalTrialRows(),
+  },
+  {
+    id: 'msrit_cse_sem3_results_2022',
+    name: 'MSRIT CSE Sem-3 Grade Report (2022)',
+    tableName: 'msrit_cse_sem3_results_2022',
+    description:
+      'Official M.S. Ramaiah Institute of Technology (MSRIT) Semester III B.E. CSE Feb/Mar 2022 grade report for 170 students covering MATDIP401, CS32 Data Structures, CS33 DMS, CS31 Math-III, CS34 TOC, CS35 Analog & Digital Design, CS36 OOP, CSL37 OOP Lab, CSL38 DS Lab, AM31, credits, SGPA, and CGPA.',
+    entityNoun: 'student',
+    rows: MSRIT_GRADE_REPORT_2022_ROWS,
   },
 ];

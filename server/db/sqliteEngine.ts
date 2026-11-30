@@ -364,6 +364,37 @@ export class SqliteDatasetEngine {
     };
   }
 
+  getAnalysisRows(datasetId: string): {
+    columns: string[];
+    rows: Array<Record<string, string | number | null>>;
+    totalRows: number;
+  } {
+    const meta = this.datasets.get(datasetId);
+    if (!meta) {
+      throw new Error(`Dataset not found: ${datasetId}`);
+    }
+    this.db.run('PRAGMA query_only = ON');
+    try {
+      const results = this.db.exec(`SELECT * FROM "${meta.tableName}" LIMIT 2000`);
+      if (!results || results.length === 0) {
+        return { columns: [], rows: [], totalRows: meta.rowCount };
+      }
+      const firstSet = results[0];
+      const columns = firstSet.columns;
+      const rows = firstSet.values.map((vals) => {
+        const record: Record<string, string | number | null> = {};
+        columns.forEach((colName, idx) => {
+          const val = vals[idx];
+          record[colName] = val === undefined ? null : (val as string | number | null);
+        });
+        return record;
+      });
+      return { columns, rows, totalRows: meta.rowCount };
+    } finally {
+      this.db.run('PRAGMA query_only = OFF');
+    }
+  }
+
   searchColumnValues(tableName: string, columnName: string, searchToken: string, limit = 5): Array<string | number> {
     const stmt = this.db.prepare(
       `SELECT DISTINCT "${columnName}" AS val

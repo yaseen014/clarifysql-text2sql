@@ -49,6 +49,15 @@ export async function createAppServer() {
     }
   });
 
+  app.get('/api/datasets/:id/rows', (req, res) => {
+    try {
+      const result = sqliteEngine.getAnalysisRows(req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/datasets/upload', (req, res) => {
     upload.single('file')(req, res, (uploadErr) => {
       if (uploadErr) {

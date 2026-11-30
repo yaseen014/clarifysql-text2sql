@@ -11,11 +11,13 @@ import {
 import { DatasetExplorer } from './components/DatasetExplorer';
 import { PipelineTurnCard } from './components/PipelineTurnCard';
 import { QuickStartModal } from './components/QuickStartModal';
+import { ResultAnalysis } from './components/ResultAnalysis';
 import { UploadModal } from './components/UploadModal';
 import { VerificationSuite } from './components/VerificationSuite';
+import { isResultAnalysisDataset } from './utils/resultAnalysis';
 import type { DatasetMetadata, PipelineResponse, QuotaStatusResponse } from './types/text2sql';
 
-type ActiveView = 'studio' | 'explorer' | 'verify';
+type ActiveView = 'studio' | 'explorer' | 'analysis' | 'verify';
 
 const RECENT_QUERIES_STORAGE_KEY = 'clarifysql_recent_queries_v1';
 const MAX_RECENT_QUERIES = 5;
@@ -75,6 +77,16 @@ function getStarterQuestions(dataset: DatasetMetadata | null): string[] {
       'What is the average systolic blood pressure by treatment arm?',
       'Which patients showed good outcomes?',
       'What is the age of the patient with the highest outcome score?',
+    ];
+  }
+  if (dataset.id === 'msrit_cse_sem3_results_2022') {
+    return [
+      'How many students are in this MSRIT grade report?',
+      'Who has the highest SGPA and what is their CGPA?',
+      'Top 5 students by CGPA',
+      'How many students got an S grade in CS32 Data Structures?',
+      'Which students failed in CS31 Mathematics-III?',
+      'Who are the best students?',
     ];
   }
 
@@ -290,6 +302,23 @@ export default function App() {
             }`}
           >
             Dataset Explorer
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isResultAnalysisDataset(activeDataset) && datasets.some((d) => d.id === 'msrit_cse_sem3_results_2022')) {
+                setActiveDatasetId('msrit_cse_sem3_results_2022');
+                setExpandedCol(null);
+              }
+              setActiveView('analysis');
+            }}
+            className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'analysis'
+                ? 'border-blue-600 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            Result Analysis
           </button>
           <button
             type="button"
@@ -529,6 +558,17 @@ export default function App() {
         {/* Main Viewport */}
         <main className="flex-1 min-w-0 p-6 lg:p-8">
           {activeView === 'explorer' && <DatasetExplorer dataset={activeDataset} />}
+
+          {activeView === 'analysis' && (
+            <ResultAnalysis
+              dataset={activeDataset}
+              allDatasets={datasets}
+              onSelectDataset={(id) => {
+                setActiveDatasetId(id);
+                setExpandedCol(null);
+              }}
+            />
+          )}
 
           {activeView === 'verify' && <VerificationSuite />}
 

@@ -4,6 +4,12 @@ import { retrieveDatabaseContext } from '../server/pipeline/contextRetrieval';
 import type { LLMProvider, UnifiedAnalysisResult } from '../server/pipeline/geminiClient';
 import { runClarificationResume, runInitialQuery } from '../server/pipeline/orchestrator';
 import { validateSqlAgainstDatasetAndIntent } from '../server/pipeline/sqlValidator';
+import {
+  analyzeResultDataset,
+  createAnalysisPdfDoc,
+  interpretGradeSymbol,
+  isResultAnalysisDataset,
+} from '../src/utils/resultAnalysis';
 import type {
   ClarificationHistoryItem,
   QueryExecutionResult,
@@ -411,5 +417,115 @@ describe('Text-to-SQL Reliability & Ambiguity Pipeline', () => {
     ], 'Sheet2');
     expect(viaJson.rowCount).toBe(2);
     expect(viaJson.name).toContain('Sheet2');
+  });
+
+  it('loads the built-in 170-student MSRIT CSE Sem-3 Grade Report dataset with exact sparse columns and metrics', async () => {
+    const msrit = sqliteEngine.getDataset('msrit_cse_sem3_results_2022');
+    expect(msrit).toBeDefined();
+    expect(msrit!.rowCount).toBe(170);
+    expect(msrit!.columns.length).toBe(33);
+
+    const ctx = retrieveDatabaseContext('What is the highest SGPA and CGPA in CS32 Data Structures?', msrit!, true);
+    expect(ctx.retrievedColumns.length).toBe(33);
+    expect(ctx.allColumnNames).toContain('sgpa');
+    expect(ctx.allColumnNames).toContain('cgpa');
+    expect(ctx.allColumnNames).toContain('cs32_data_structures_grade');
+
+    const countRes = await runInitialQuery('msrit_cse_sem3_results_2022', 'How many students are there?', mockLlm);
+    expect(countRes.status).toBe('COMPLETED');
+    expect(countRes.execution?.rows[0]?.total_records).toBe(170);
+
+    const topSgpaRes = sqliteEngine.executeReadOnlyQuery(
+      'msrit_cse_sem3_results_2022',
+      'SELECT usn, name, sgpa, cgpa FROM msrit_cse_sem3_results_2022 ORDER BY sgpa DESC LIMIT 1'
+    );
+    expect(topSgpaRes.rows[0]).toEqual({
+      usn: '1MS20CS023',
+      name: 'ARNAV A RAJESH',
+      sgpa: 9.88,
+      cgpa: 9.95,
+    });
+
+    const sparseRes = sqliteEngine.executeReadOnlyQuery(
+      'msrit_cse_sem3_results_2022',
+      "SELECT usn, cs35_add_grade, cs35_add_gp, cs33_old_dms_grade, cs33_old_dms_gp FROM msrit_cse_sem3_results_2022 WHERE sl_no = 1"
+    );
+    expect(sparseRes.rows[0]).toEqual({
+      usn: '1MS16CS012',
+      cs35_add_grade: 'C',
+      cs35_add_gp: 24,
+      cs33_old_dms_grade: 'C',
+      cs33_old_dms_gp: 24,
+    });
+
+    const lateralRes = sqliteEngine.executeReadOnlyQuery(
+      'msrit_cse_sem3_results_2022',
+      "SELECT COUNT(*) AS cnt FROM msrit_cse_sem3_results_2022 WHERE am31_add_math1_grade = 'Pass'"
+    );
+    expect(lateralRes.rows[0]?.cnt).toBe(12);
+  });
+
+  it('computes accurate subject-wise, credit attainment, grading legend, and downloadable rows for MSRIT dataset', () => {
+    const msrit = sqliteEngine.getDataset('msrit_cse_sem3_results_2022')!;
+    const { rows } = sqliteEngine.getAnalysisRows('msrit_cse_sem3_results_2022');
+    expect(rows.length).toBe(170);
+
+    expect(interpretGradeSymbol('O').meaning).toBe('Outstanding');
+    expect(interpretGradeSymbol('S').meaning).toContain('Outstanding');
+    expect(interpretGradeSymbol('F').outcome).toBe('fail');
+    expect(interpretGradeSymbol('NE').outcome).toBe('ne');
+    expect(interpretGradeSymbol(null).outcome).toBe('absent');
+
+    const analysis = analyzeResultDataset(msrit, rows);
+    expect(analysis.isSupported).toBe(true);
+    expect(analysis.overview.totalStudents).toBe(170);
+    expect(analysis.overview.standardSemCredits).toBe(25);
+    expect(analysis.overview.studentsRegisteredFullSem).toBe(162);
+    expect(analysis.overview.avgCreditsEarned).toBe(21);
+    expect(analysis.overview.studentsWithFullCredits).toBe(124);
+    expect(analysis.overview.studentsWithMaxSemCredits).toBe(121);
+    expect(analysis.requiredCreditBuckets[0]?.count).toBe(162);
+
+    const cs32 = analysis.subjectSummaries.find((s) => s.code === 'CS32')!;
+    expect(cs32.credits).toBe(4);
+    expect(cs32.passedCount).toBe(152);
+    expect(cs32.failedCount).toBe(9);
+    expect(cs32.neCount).toBe(2);
+    expect(cs32.absentCount).toBe(7);
+
+    // Sparse empty cells on Sl No 1 (1MS16CS012) safely map to Absent without error
+    const sl1 = analysis.students.find((s) => s.slNo === 1)!;
+    expect(sl1.subjects.CS32.interpretation.outcome).toBe('absent');
+    expect(sl1.subjects.CS35.interpretation.label).toBe('C');
+
+    // UI-matching multi-page PDF export
+    const pdfDoc = createAnalysisPdfDoc(analysis);
+    expect(pdfDoc.getNumberOfPages()).toBeGreaterThan(1);
+    const pdfText = pdfDoc.output();
+    expect(pdfText.startsWith('%PDF-')).toBe(true);
+  });
+
+  it('auto-detects and analyzes uploaded MSRIT-style semester result sheets with varied headers and scales', () => {
+    const csv = [
+      'USN,Name,CS41_ADA,CS41_ADA_GP,CS42_OS_GR,CS42_OS_GP,CSL47_Lab,CSL47_Lab_GP,SGPA,CGPA',
+      '1MS21CS001,AARAV SHARMA,O,40,A+,27,S,10,9.63,9.40',
+      '1MS21CS002,DIYA RAO,B,32,F,0,,0,5.00,7.10',
+      '1MS21CS003,ROHAN K,NE,,C,21,A,9,4.25,6.85',
+    ].join('\n');
+
+    const customDs = sqliteEngine.importUploadedFile('msrit_sem4_results.csv', Buffer.from(csv, 'utf-8'));
+    expect(isResultAnalysisDataset(customDs)).toBe(true);
+    const { rows } = sqliteEngine.getAnalysisRows(customDs.id);
+
+    const analysis = analyzeResultDataset(customDs, rows);
+    expect(analysis.isSupported).toBe(true);
+    expect(analysis.subjects.map((s) => s.code)).toEqual(['CS41', 'CS42', 'CSL47']);
+    // Credits inferred directly from GP / grade points: 40/10=4, 27/9=3, 10/10=1
+    expect(analysis.subjects.map((s) => s.credits)).toEqual([4, 3, 1]);
+    expect(analysis.overview.standardSemCredits).toBe(8);
+    expect(analysis.students[1].subjects.CSL47.interpretation.outcome).toBe('absent');
+
+    const pdfDoc = createAnalysisPdfDoc(analysis);
+    expect(pdfDoc.getNumberOfPages()).toBeGreaterThanOrEqual(2);
   });
 });
