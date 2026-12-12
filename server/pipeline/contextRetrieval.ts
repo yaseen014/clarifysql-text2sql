@@ -112,12 +112,18 @@ export function retrieveDatabaseContext(
     }
 
     // 3. Preserve key identifiers, summary metrics, and categorical outcomes across wide schemas
-    if (col.name.endsWith('_id') || col.name.includes('name') || col.name === 'title') {
+    if (
+      col.name.endsWith('_id') ||
+      col.name.includes('name') ||
+      col.name === 'title' ||
+      /^(usn|roll_no|reg_no|univ_seat_no)$/i.test(colNameLower)
+    ) {
       score += 2;
       if (reasons.length === 0) reasons.push('Primary entity identifier');
     }
     if (
       /^(sgpa|cgpa|gpa|result|status|outcome|grade|rank|percentage|pct|score)$/i.test(colNameLower) ||
+      /(credits_registered|credits_acquired|credits_earned|crdt_regd|crdt_acq)/i.test(colNameLower) ||
       colNameLower.startsWith('total_')
     ) {
       score += 2.5;

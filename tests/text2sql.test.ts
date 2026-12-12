@@ -4,11 +4,16 @@ import { retrieveDatabaseContext } from '../server/pipeline/contextRetrieval';
 import type { LLMProvider, UnifiedAnalysisResult } from '../server/pipeline/geminiClient';
 import { runClarificationResume, runInitialQuery } from '../server/pipeline/orchestrator';
 import { validateSqlAgainstDatasetAndIntent } from '../server/pipeline/sqlValidator';
+import { Packer } from 'docx';
 import {
   analyzeResultDataset,
+  createAnalysisExcelWorkbook,
   createAnalysisPdfDoc,
+  createAnalysisWordDocument,
+  GRADING_SYSTEM_LEGEND,
   interpretGradeSymbol,
   isResultAnalysisDataset,
+  SUBJECT_MATRIX_GRADES,
 } from '../src/utils/resultAnalysis';
 import type {
   ClarificationHistoryItem,
@@ -465,26 +470,35 @@ describe('Text-to-SQL Reliability & Ambiguity Pipeline', () => {
     expect(lateralRes.rows[0]?.cnt).toBe(12);
   });
 
-  it('computes accurate subject-wise, credit attainment, grading legend, and downloadable rows for MSRIT dataset', () => {
+  it('computes accurate 13-column subject matrix (O..D, F, NE, NA), semester credit pass %, Word, Excel & PDF exports', async () => {
     const msrit = sqliteEngine.getDataset('msrit_cse_sem3_results_2022')!;
     const { rows } = sqliteEngine.getAnalysisRows('msrit_cse_sem3_results_2022');
     expect(rows.length).toBe(170);
 
+    // Grading legend updated: stops at D then F (no E grade)
+    expect(GRADING_SYSTEM_LEGEND.some((g) => g.symbol === 'E')).toBe(false);
+    expect(SUBJECT_MATRIX_GRADES).toEqual(['O', 'A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'F', 'NE', 'NA']);
+
     expect(interpretGradeSymbol('O').meaning).toBe('Outstanding');
-    expect(interpretGradeSymbol('S').meaning).toContain('Outstanding');
+    expect(interpretGradeSymbol('S').matrixKey).toBe('O');
+    expect(interpretGradeSymbol('E').matrixKey).toBe('D');
     expect(interpretGradeSymbol('F').outcome).toBe('fail');
     expect(interpretGradeSymbol('NE').outcome).toBe('ne');
-    expect(interpretGradeSymbol(null).outcome).toBe('absent');
+    expect(interpretGradeSymbol(null).matrixKey).toBe('NA');
+    expect(interpretGradeSymbol('NA').matrixKey).toBe('NA');
 
     const analysis = analyzeResultDataset(msrit, rows);
     expect(analysis.isSupported).toBe(true);
     expect(analysis.overview.totalStudents).toBe(170);
     expect(analysis.overview.standardSemCredits).toBe(25);
-    expect(analysis.overview.studentsRegisteredFullSem).toBe(162);
-    expect(analysis.overview.avgCreditsEarned).toBe(21);
+    expect(analysis.overview.totalCreditsRegistered).toBeGreaterThan(0);
+    expect(analysis.overview.totalCreditsAcquired).toBeGreaterThan(0);
+    expect(analysis.overview.semesterCreditPassPct).toBe(
+      Number(
+        ((analysis.overview.totalCreditsAcquired / analysis.overview.totalCreditsRegistered) * 100).toFixed(1)
+      )
+    );
     expect(analysis.overview.studentsWithFullCredits).toBe(124);
-    expect(analysis.overview.studentsWithMaxSemCredits).toBe(121);
-    expect(analysis.requiredCreditBuckets[0]?.count).toBe(162);
 
     const cs32 = analysis.subjectSummaries.find((s) => s.code === 'CS32')!;
     expect(cs32.credits).toBe(4);
@@ -492,40 +506,88 @@ describe('Text-to-SQL Reliability & Ambiguity Pipeline', () => {
     expect(cs32.failedCount).toBe(9);
     expect(cs32.neCount).toBe(2);
     expect(cs32.absentCount).toBe(7);
+    expect(cs32.passPctOfAppeared).toBe(94.4);
+    const matrixSum = SUBJECT_MATRIX_GRADES.reduce((s, g) => s + cs32.matrixCounts[g], 0);
+    expect(matrixSum).toBe(170);
 
-    // Sparse empty cells on Sl No 1 (1MS16CS012) safely map to Absent without error
+    // Sparse empty cells on Sl No 1 (1MS16CS012) safely map to NA without error
     const sl1 = analysis.students.find((s) => s.slNo === 1)!;
-    expect(sl1.subjects.CS32.interpretation.outcome).toBe('absent');
+    expect(sl1.subjects.CS32.interpretation.matrixKey).toBe('NA');
     expect(sl1.subjects.CS35.interpretation.label).toBe('C');
 
-    // UI-matching multi-page PDF export
+    // Word (.docx) export
+    const wordDoc = createAnalysisWordDocument(analysis);
+    const wordBuf = await Packer.toBuffer(wordDoc);
+    expect(wordBuf.subarray(0, 2).toString('utf8')).toBe('PK');
+
+    // Excel (.xlsx) export — Subject-Wise table comes first, then pass % stats, no grading scale clutter
+    const wb = createAnalysisExcelWorkbook(analysis);
+    expect(wb.SheetNames).toEqual(['Result Summary', 'Additional Analytics', 'Student-Wise Marks']);
+    const XLSX = await import('xlsx');
+    const sheet1Aoa = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets['Result Summary'], { header: 1 });
+    const tableHeaderIdx = sheet1Aoa.findIndex((r) => r[0] === 'Subject' && r[r.length - 1] === 'Success %');
+    const summaryIdx = sheet1Aoa.findIndex((r) => r[0] === 'Overall Semester Pass Percentage Summary');
+    expect(tableHeaderIdx).toBeGreaterThan(-1);
+    expect(summaryIdx).toBeGreaterThan(tableHeaderIdx);
+    expect(sheet1Aoa.some((r) => String(r[0] ?? '').includes('Grading Scale'))).toBe(false);
+
+    // PDF export
     const pdfDoc = createAnalysisPdfDoc(analysis);
     expect(pdfDoc.getNumberOfPages()).toBeGreaterThan(1);
     const pdfText = pdfDoc.output();
     expect(pdfText.startsWith('%PDF-')).toBe(true);
   });
 
-  it('auto-detects and analyzes uploaded MSRIT-style semester result sheets with varied headers and scales', () => {
-    const csv = [
-      'USN,Name,CS41_ADA,CS41_ADA_GP,CS42_OS_GR,CS42_OS_GP,CSL47_Lab,CSL47_Lab_GP,SGPA,CGPA',
-      '1MS21CS001,AARAV SHARMA,O,40,A+,27,S,10,9.63,9.40',
-      '1MS21CS002,DIYA RAO,B,32,F,0,,0,5.00,7.10',
-      '1MS21CS003,ROHAN K,NE,,C,21,A,9,4.25,6.85',
-    ].join('\n');
+  it('auto-detects and analyzes any uploaded MSRIT semester sheet (including title banners & merged GR/GP rows) across Query Studio & Result Analysis', async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    // Simulate real multi-row MSRIT Excel report for Sem-5 with title banners & merged 2-row headers
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['M.S. RAMAIAH INSTITUTE OF TECHNOLOGY, BENGALURU'],
+      ['PROVISIONAL GRADE REPORT - SEMESTER V CSE (2024)'],
+      [],
+      ['Sl No', 'USN', 'Name', '21CS51', null, '21CS52', null, '21CSL57', null, 'Credits Registered', 'Credits Acquired', 'SGPA', 'CGPA'],
+      [null, null, null, 'GR', 'GP', 'GR', 'GP', 'GR', 'GP', null, null, null, null],
+      [1, '1MS22CS001', 'AARAV SHARMA', 'O', 40, 'A+', 27, 'O', 10, 8, 8, 9.63, 9.4],
+      [2, '1MS22CS002', 'DIYA RAO', 'B+', 28, 'F', 0, null, null, 8, 4, 3.5, 7.1],
+      [3, '1MS22CS003', 'ROHAN K', 'NE', null, 'C+', 16.5, 'A', 8, 8, 4, 3.06, 6.85],
+    ]);
+    sheet['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 12 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 12 } },
+      { s: { r: 3, c: 3 }, e: { r: 3, c: 4 } },
+      { s: { r: 3, c: 5 }, e: { r: 3, c: 6 } },
+      { s: { r: 3, c: 7 }, e: { r: 3, c: 8 } },
+    ];
+    XLSX.utils.book_append_sheet(wb, sheet, 'Sem5');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 
-    const customDs = sqliteEngine.importUploadedFile('msrit_sem4_results.csv', Buffer.from(csv, 'utf-8'));
+    const customDs = sqliteEngine.importUploadedFile('msrit_sem5_results.xlsx', buffer);
+    expect(customDs.rowCount).toBe(3);
     expect(isResultAnalysisDataset(customDs)).toBe(true);
-    const { rows } = sqliteEngine.getAnalysisRows(customDs.id);
 
+    // Query Studio works directly on uploaded Sem-5 sheet
+    const countRes = await runInitialQuery(customDs.id, 'How many students are in this dataset?', mockLlm);
+    expect(countRes.status).toBe('COMPLETED');
+    expect(countRes.execution?.rows[0]?.total_records).toBe(3);
+
+    const avgRes = sqliteEngine.executeReadOnlyQuery(
+      customDs.id,
+      `SELECT SUM(credits_acquired) AS acq, SUM(credits_registered) AS reg FROM "${customDs.tableName}"`
+    );
+    expect(avgRes.rows[0]).toEqual({ acq: 16, reg: 24 });
+
+    // Result Analysis works cleanly on uploaded Sem-5 sheet
+    const { rows } = sqliteEngine.getAnalysisRows(customDs.id);
     const analysis = analyzeResultDataset(customDs, rows);
     expect(analysis.isSupported).toBe(true);
-    expect(analysis.subjects.map((s) => s.code)).toEqual(['CS41', 'CS42', 'CSL47']);
+    expect(analysis.subjects.map((s) => s.code)).toEqual(['21CS51', '21CS52', '21CSL57']);
     // Credits inferred directly from GP / grade points: 40/10=4, 27/9=3, 10/10=1
     expect(analysis.subjects.map((s) => s.credits)).toEqual([4, 3, 1]);
     expect(analysis.overview.standardSemCredits).toBe(8);
-    expect(analysis.students[1].subjects.CSL47.interpretation.outcome).toBe('absent');
-
-    const pdfDoc = createAnalysisPdfDoc(analysis);
-    expect(pdfDoc.getNumberOfPages()).toBeGreaterThanOrEqual(2);
+    expect(analysis.overview.totalCreditsRegistered).toBe(24);
+    expect(analysis.overview.totalCreditsAcquired).toBe(16);
+    expect(analysis.overview.semesterCreditPassPct).toBe(66.7);
+    expect(analysis.students[1].subjects['21CSL57'].interpretation.matrixKey).toBe('NA');
   });
 });

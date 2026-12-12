@@ -90,6 +90,34 @@ function getStarterQuestions(dataset: DatasetMetadata | null): string[] {
     ];
   }
 
+  if (isResultAnalysisDataset(dataset)) {
+    const cols = dataset.columns.map((c) => c.name);
+    const sgpaCol = cols.find((c) => /^(sgpa|sem_gpa|gpa)$/i.test(c));
+    const cgpaCol = cols.find((c) => /^cgpa$/i.test(c));
+    const regCol = cols.find((c) => /(credits_registered|crdt_regd)/i.test(c));
+    const acqCol = cols.find((c) => /(credits_acquired|crdt_acq|credits_earned)/i.test(c));
+    const gradeCol = cols.find((c) => /_(grade|gr)$/i.test(c));
+    const prompts: string[] = [
+      `How many students are in ${dataset.name}?`,
+    ];
+    if (sgpaCol && cgpaCol) {
+      prompts.push(`Who has the highest ${sgpaCol.toUpperCase()} and what is their ${cgpaCol.toUpperCase()}?`);
+      prompts.push(`Top 5 students by ${cgpaCol.toUpperCase()}`);
+    } else if (sgpaCol) {
+      prompts.push(`What is the average ${sgpaCol.toUpperCase()}?`);
+      prompts.push(`Top 5 students by ${sgpaCol.toUpperCase()}`);
+    }
+    if (regCol && acqCol) {
+      prompts.push(`What is the sum of ${acqCol.replace(/_/g, ' ')} and ${regCol.replace(/_/g, ' ')}?`);
+    }
+    if (gradeCol) {
+      const subjLabel = gradeCol.replace(/_(grade|gr)$/i, '').replace(/_/g, ' ').toUpperCase();
+      prompts.push(`Count students by grade in ${subjLabel}`);
+    }
+    prompts.push('Who are the best students?');
+    return prompts;
+  }
+
   const numericCol = dataset.columns.find((c) => c.type === 'INTEGER' || c.type === 'REAL');
   const textCol = dataset.columns.find((c) => c.type === 'TEXT');
   const dynamicPrompts = [

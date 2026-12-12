@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { FileSpreadsheet, Upload, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { extractCleanRowsFromSheet } from '../../shared/sheetParser';
 import type { DatasetMetadata } from '../types/text2sql';
 
 interface UploadModalProps {
@@ -14,34 +15,12 @@ interface ParsedSheet {
   rows: Array<Record<string, unknown>>;
 }
 
-function normalizeClientCell(val: unknown): unknown {
-  if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    return val.toISOString().slice(0, 10);
-  }
-  return val;
-}
-
 function extractPopulatedSheets(workbook: XLSX.WorkBook): ParsedSheet[] {
   const populated: ParsedSheet[] = [];
   for (const name of workbook.SheetNames) {
     const sheet = workbook.Sheets[name];
     if (!sheet) continue;
-    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-      defval: null,
-      raw: true,
-    });
-    const cleanRows = rawRows
-      .filter((row) =>
-        Object.values(row).some((v) => v !== null && v !== undefined && String(v).trim() !== '')
-      )
-      .map((row) => {
-        const next: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(row)) {
-          next[k] = normalizeClientCell(v);
-        }
-        return next;
-      });
-
+    const cleanRows = extractCleanRowsFromSheet(sheet);
     if (cleanRows.length > 0) {
       populated.push({ name, rows: cleanRows });
     }

@@ -1,5 +1,6 @@
 import initSqlJs, { Database, SqlValue } from 'sql.js';
 import * as XLSX from 'xlsx';
+import { extractCleanRowsFromSheet } from '../../shared/sheetParser';
 import { BUILTIN_DATASETS } from './datasets';
 import type {
   ColumnProfile,
@@ -50,7 +51,7 @@ function normalizeCellValue(val: unknown): string | number | null {
     return val.toISOString().slice(0, 10);
   }
   const str = String(val).trim();
-  if (str === '' || str.toLowerCase() === 'null' || str.toLowerCase() === 'n/a' || str.toLowerCase() === 'na') {
+  if (str === '' || str.toLowerCase() === 'null' || str.toLowerCase() === 'n/a') {
     return null;
   }
   if (/^-?\d+$/.test(str)) {
@@ -313,9 +314,7 @@ export class SqliteDatasetEngine {
     for (const candidateName of sheetsToTry) {
       const sheet = workbook.Sheets[candidateName];
       if (!sheet) continue;
-      const parsed = filterNonEmptyRows(
-        XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: null, raw: true })
-      );
+      const parsed = filterNonEmptyRows(extractCleanRowsFromSheet(sheet));
       if (parsed.length > 0) {
         selectedSheetName = candidateName;
         selectedRows = parsed;

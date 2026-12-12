@@ -166,6 +166,7 @@ CLASSIFICATION RULES:
    - Only query table "${context.tableName}" using columns in [${context.allColumnNames.join(', ')}].
    - Aggregations ("What is the average age?"): MUST use AVG(age) etc., never return raw rows.
    - Correlated extremum ("What is the age of the student with the highest exam score?"): NEVER use MAX(age)! Select the requested column(s) (e.g., full_name, age, exam_score) with ORDER BY exam_score DESC LIMIT 1.
+   - Academic grade sheets / empty cells: NULL or 'NA'/'ABS' in a subject grade column means Not Appeared; 'NE' means Not Eligible; 'F' means Fail. All other letter grades (O, S, A+, A, B+, B, C+, C, D, Pass) count as Passed. Exclude NULL/NA/F/NE when counting passes unless requested.
    - Always preserve requested columns, filters, ordering, and LIMIT.`;
 
     const response = await generateWithModelFailover((model, thinkingLevel) =>
