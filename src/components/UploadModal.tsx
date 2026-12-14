@@ -102,6 +102,34 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
     }
   };
 
+  const submitPdfFile = async (file: File) => {
+    setUploading(true);
+    setError(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/datasets/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await res.json()
+        : { error: `Server returned status ${res.status} (${res.statusText || 'Unexpected response'}).` };
+
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to parse and import PDF dataset.');
+      }
+      onUploaded(data.dataset);
+      resetState();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleFileSelected = async (file: File) => {
     setUploading(true);
     setError(null);
@@ -109,11 +137,16 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
     setPendingSheets([]);
 
     try {
-      if (!/\.(csv|tsv|xlsx|xls)$/i.test(file.name)) {
-        throw new Error('Unsupported file format. Upload .csv, .tsv, .xlsx, or .xls.');
+      if (!/\.(csv|tsv|xlsx|xls|pdf)$/i.test(file.name)) {
+        throw new Error('Unsupported file format. Upload .csv, .tsv, .xlsx, .xls, or .pdf.');
       }
       if (file.size > 15 * 1024 * 1024) {
         throw new Error('File exceeds the 15 MB limit.');
+      }
+
+      if (/\.pdf$/i.test(file.name)) {
+        await submitPdfFile(file);
+        return;
       }
 
       let buffer: ArrayBuffer;
@@ -162,7 +195,7 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
       <div className="bg-white border border-slate-200 rounded-lg w-full max-w-md shadow-lg">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <h2 id="upload-modal-title" className="text-sm font-semibold text-slate-900">
-            Upload CSV or Excel Dataset
+            Upload Dataset (CSV, Excel, or PDF)
           </h2>
           <button
             type="button"
@@ -195,7 +228,7 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
             <input
               ref={inputRef}
               type="file"
-              accept=".csv,.tsv,.xlsx,.xls"
+              accept=".csv,.tsv,.xlsx,.xls,.pdf"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -205,10 +238,10 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
             />
             <FileSpreadsheet className="w-8 h-8 text-slate-400 mx-auto mb-2.5" />
             <p className="text-sm font-medium text-slate-800">
-              {uploading ? 'Importing into SQLite & profiling schema...' : 'Drop a CSV or XLSX file here, or browse'}
+              {uploading ? 'Importing into SQLite & profiling schema...' : 'Drop a CSV, XLSX, or PDF file here, or browse'}
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Supports .csv, .tsv, .xlsx, .xls up to 15 MB
+              Supports .csv, .tsv, .xlsx, .xls, and .pdf up to 15 MB
             </p>
           </div>
 

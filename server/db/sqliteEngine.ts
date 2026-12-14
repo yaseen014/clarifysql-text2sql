@@ -2,6 +2,7 @@ import initSqlJs, { Database, SqlValue } from 'sql.js';
 import * as XLSX from 'xlsx';
 import { extractCleanRowsFromSheet } from '../../shared/sheetParser';
 import { BUILTIN_DATASETS } from './datasets';
+import { extractRowsFromPdfBuffer } from './pdfParser';
 import type {
   ColumnProfile,
   DatasetMetadata,
@@ -279,7 +280,7 @@ export class SqliteDatasetEngine {
       throw new Error('Uploaded dataset is empty. Provide at least 1 non-empty data row and a header row.');
     }
 
-    const rawBaseName = fileName.replace(/\.(csv|tsv|xlsx|xls)$/i, '').trim() || 'Uploaded Dataset';
+    const rawBaseName = fileName.replace(/\.(csv|tsv|xlsx|xls|pdf)$/i, '').trim() || 'Uploaded Dataset';
     const baseName = sheetName && sheetName !== 'Sheet1' ? `${rawBaseName} (${sheetName})` : rawBaseName;
     const baseSlug = sanitizeIdentifier(rawBaseName, 'dataset', this.datasets.size);
     let uniqueId = baseSlug;
@@ -331,6 +332,14 @@ export class SqliteDatasetEngine {
       selectedRows,
       workbook.SheetNames.length > 1 ? selectedSheetName : undefined
     );
+  }
+
+  async importUploadedPdfFile(fileName: string, buffer: Buffer): Promise<DatasetMetadata> {
+    const parsedRows = filterNonEmptyRows(await extractRowsFromPdfBuffer(buffer));
+    if (parsedRows.length === 0) {
+      throw new Error('Uploaded PDF contains no extractable tabular student or data rows.');
+    }
+    return this.importParsedRows(fileName, parsedRows);
   }
 
   listDatasets(): DatasetMetadata[] {

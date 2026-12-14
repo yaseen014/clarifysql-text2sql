@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   BarChart3,
@@ -15,6 +15,7 @@ import {
 import type { DatasetMetadata } from '../types/text2sql';
 import {
   analyzeResultDataset,
+  createBatchScopedAnalysis,
   exportAnalysisExcel,
   exportAnalysisPdf,
   exportAnalysisWord,
@@ -41,8 +42,14 @@ function outcomeColor(outcome: GradeOutcome): string {
       return 'text-emerald-700';
     case 'fail':
       return 'text-rose-700';
+    case 'withheld':
+      return 'text-purple-700';
+    case 'withdrawn':
+      return 'text-slate-500';
     case 'ne':
       return 'text-amber-700';
+    case 'dx':
+      return 'text-orange-700';
     case 'absent':
       return 'text-slate-400';
   }
@@ -58,16 +65,23 @@ function gradeBarFill(symbol: string): string {
     case 'B+':
     case 'B':
       return 'bg-blue-600';
-    case 'C+':
     case 'C':
       return 'bg-sky-600';
     case 'D':
+    case 'E':
       return 'bg-indigo-500';
+    case 'P':
+      return 'bg-green-600';
     case 'F':
       return 'bg-rose-600';
+    case 'X':
+      return 'bg-purple-600';
+    case 'W':
+      return 'bg-slate-400';
     case 'NE':
       return 'bg-amber-500';
-    case 'NA':
+    case 'DX':
+      return 'bg-orange-500';
     default:
       return 'bg-slate-300';
   }
@@ -111,6 +125,10 @@ export function ResultAnalysis({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exportingWord, setExportingWord] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  // Batch scope selector (All Batches, 24 Batch, 20 Batch, etc.)
+  const [selectedBatch, setSelectedBatch] = useState<string>('ALL');
 
   // Main Subject Matrix controls
   const [includeAuditInMatrix, setIncludeAuditInMatrix] = useState(false);
@@ -138,6 +156,7 @@ export function ResultAnalysis({
     setLoading(true);
     setError(null);
     setPageIndex(0);
+    setSelectedBatch('ALL');
     setSelectedGradeSubject('ALL_CORE');
 
     fetch(`/api/datasets/${encodeURIComponent(dataset.id)}/rows`)
@@ -161,10 +180,16 @@ export function ResultAnalysis({
     };
   }, [dataset?.id]);
 
-  const analysis = useMemo(() => {
+  const rawAnalysis = useMemo(() => {
     if (!dataset) return null;
     return analyzeResultDataset(dataset, rows);
   }, [dataset, rows]);
+
+  const analysis = useMemo(() => {
+    if (!rawAnalysis || !rawAnalysis.isSupported) return rawAnalysis;
+    if (selectedBatch === 'ALL') return rawAnalysis;
+    return createBatchScopedAnalysis(rawAnalysis, selectedBatch);
+  }, [rawAnalysis, selectedBatch]);
 
   const visibleSubjectsInTable = useMemo(() => {
     if (!analysis) return [];
@@ -186,6 +211,25 @@ export function ResultAnalysis({
     }
     return copy;
   }, [analysis, includeAuditInMatrix, subjectSortByPass]);
+
+  const batchScopedSections = useMemo(() => {
+    if (!rawAnalysis || !rawAnalysis.isSupported || rawAnalysis.batchSummaries.length <= 1) return [];
+    return rawAnalysis.batchSummaries
+      .map((meta) => {
+        const scoped = createBatchScopedAnalysis(rawAnalysis, meta.batchKey);
+        const base = includeAuditInMatrix
+          ? scoped.subjectSummaries
+          : scoped.subjectSummaries.filter((s) => s.isCore);
+        const subjects = [...base];
+        if (subjectSortByPass === 'pass_desc') {
+          subjects.sort((a, b) => b.passPctOfAppeared - a.passPctOfAppeared);
+        } else if (subjectSortByPass === 'pass_asc') {
+          subjects.sort((a, b) => a.passPctOfAppeared - b.passPctOfAppeared);
+        }
+        return { meta, scoped, subjects };
+      })
+      .filter((sec) => sec.subjects.length > 0);
+  }, [rawAnalysis, includeAuditInMatrix, subjectSortByPass]);
 
   const activeGradeBreakdown = useMemo(() => {
     if (!analysis || !analysis.isSupported) return [];
@@ -322,6 +366,7 @@ export function ResultAnalysis({
     includeAuditSubjects: includeAuditInMatrix || showAuditColumns,
     creditViewMode,
     selectedGradeSubject,
+    subjectSortByPass,
   };
 
   const handleWordDownload = async () => {
@@ -333,57 +378,115 @@ export function ResultAnalysis({
     }
   };
 
+  const handleExcelDownload = async () => {
+    setExportingExcel(true);
+    try {
+      await exportAnalysisExcel(analysis, exportOptions);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const hasMultipleBatches = (rawAnalysis?.batchSummaries.length ?? 0) > 1;
+  const isAllBatchesMultiMode = hasMultipleBatches && selectedBatch === 'ALL' && batchScopedSections.length > 1;
+
   return (
     <div className="space-y-6">
       {/* Header & Download Actions (Word, Excel, PDF) */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">
-            Semester Result Analysis
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            <span className="font-medium text-slate-800">{analysis.datasetName}</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            <span className="tabular-nums">{overview.totalStudents} students</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            <span className="tabular-nums">{overview.standardSemCredits} credits per semester</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            <span className="tabular-nums">{coreSubjectsCount} core &amp; lab subjects</span>
-          </p>
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900">
+              {analysis.activeBatchLabel
+                ? `Semester Result Analysis — ${analysis.activeBatchLabel}`
+                : 'Semester Result Analysis'}
+            </h1>
+            <p className="text-xs text-slate-500 mt-1">
+              <span className="font-medium text-slate-800">{analysis.datasetName}</span>
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span className="tabular-nums">{overview.totalStudents} students</span>
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span className="tabular-nums">{overview.standardSemCredits} credits per semester</span>
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span className="tabular-nums">{coreSubjectsCount} core &amp; lab subjects</span>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={exportingWord}
+              onClick={handleWordDownload}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>{exportingWord ? 'Preparing Word...' : 'Download Word (.docx)'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingExcel}
+              onClick={handleExcelDownload}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{exportingExcel ? 'Preparing Excel...' : 'Download Excel (.xlsx)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportAnalysisPdf(analysis, exportOptions)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>PDF</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={exportingWord}
-            onClick={handleWordDownload}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>{exportingWord ? 'Preparing Word...' : 'Download Word (.docx)'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => exportAnalysisExcel(analysis, exportOptions)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Download Excel (.xlsx)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => exportAnalysisPdf(analysis, exportOptions)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>PDF</span>
-          </button>
-        </div>
+        {hasMultipleBatches && rawAnalysis && (
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-medium text-slate-500 mr-1">Scheme / Batch:</span>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBatch('ALL');
+                  setSelectedGradeSubject('ALL_CORE');
+                  setPageIndex(0);
+                }}
+                className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  selectedBatch === 'ALL'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All Batches ({rawAnalysis.overview.totalStudents})
+              </button>
+              {rawAnalysis.batchSummaries.map((b) => (
+                <button
+                  key={b.batchKey}
+                  type="button"
+                  onClick={() => {
+                    setSelectedBatch(b.batchKey);
+                    setSelectedGradeSubject('ALL_CORE');
+                    setPageIndex(0);
+                  }}
+                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    selectedBatch === b.batchKey
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {b.batchLabel} ({b.studentCount} · {b.coreSubjectCount || b.subjectCount} subj)
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* MAIN HIGHLIGHT #1: Overall Semester Pass Percentage (Credits Registered & Acquired) */}
+      {/* Overall Semester Pass Percentage (Credits Registered & Acquired) */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 lg:p-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
           <div className="lg:col-span-5 space-y-2.5 lg:pr-6 lg:border-r lg:border-slate-200">
@@ -446,15 +549,85 @@ export function ResultAnalysis({
         </div>
       </section>
 
-      {/* MAIN HIGHLIGHT #2: Subject-Wise 13-Column Grade Distribution & Success % Table */}
+      {/* Batch-Wise Overall Summary Table (when multiple course batches exist and All Batches is selected) */}
+      {hasMultipleBatches && selectedBatch === 'ALL' && rawAnalysis && (
+        <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Batch-Wise Overall Summary
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Subjects and student credit outcomes grouped by course scheme batch (select any row to isolate that batch).
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+                <tr>
+                  <th className="py-2.5 pl-5 pr-3 font-semibold text-slate-800">Batch</th>
+                  <th className="py-2.5 px-3 font-semibold text-center text-slate-800">Subjects</th>
+                  <th className="py-2.5 px-3 font-semibold text-center text-slate-800">Students</th>
+                  <th className="py-2.5 px-3 font-semibold text-right text-slate-800">Credits Reg.</th>
+                  <th className="py-2.5 px-3 font-semibold text-right text-slate-800">Credits Acq.</th>
+                  <th className="py-2.5 px-3 font-semibold text-right text-emerald-800">Overall Pass %</th>
+                  <th className="py-2.5 px-3 font-semibold text-right text-slate-800">Student Pass %</th>
+                  <th className="py-2.5 pl-3 pr-5 font-semibold text-right text-slate-800">Mean SGPA</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rawAnalysis.batchSummaries.map((b) => (
+                  <tr
+                    key={b.batchKey}
+                    onClick={() => {
+                      setSelectedBatch(b.batchKey);
+                      setSelectedGradeSubject('ALL_CORE');
+                      setPageIndex(0);
+                    }}
+                    className="hover:bg-blue-50/50 cursor-pointer transition-colors"
+                  >
+                    <td className="py-2.5 pl-5 pr-3 font-semibold text-slate-900">{b.batchLabel}</td>
+                    <td className="py-2.5 px-3 text-center font-mono tabular-nums text-slate-700">
+                      {b.coreSubjectCount || b.subjectCount}
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono tabular-nums text-slate-700">
+                      {b.studentCount}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                      {b.totalCreditsRegistered.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 font-medium">
+                      {b.totalCreditsAcquired.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-700">
+                      {b.semesterCreditPassPct}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {b.semesterStudentPassPct}%
+                    </td>
+                    <td className="py-2.5 pl-3 pr-5 text-right font-mono tabular-nums text-slate-800">
+                      {b.avgSgpa.toFixed(2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Subject-Wise Grade Counts, NCP, NCA & Pass % Tables (Grouped Batch-Wise when multiple batches exist) */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Subject-Wise Grade Counts &amp; Success Percentage
+              {isAllBatchesMultiMode
+                ? 'Batch-Wise Subject Grade Counts, NCP, NCA & Pass Percentage'
+                : 'Subject-Wise Grade Counts, NCP, NCA & Pass Percentage'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Student distribution across grades O through D, Fail (F), Not Eligible (NE), Not Appeared (NA), and Success %.
+              Grades O through P (passed = NCP), F (Fail), X (Withheld), W (Withdrawn), NE (Not Eligible), DX, NCA (Appeared), and Pass % (NCP / NCA).
             </p>
           </div>
 
@@ -488,114 +661,203 @@ export function ResultAnalysis({
                 {subjectSortByPass === 'code'
                   ? 'Subject Order'
                   : subjectSortByPass === 'pass_desc'
-                  ? 'Highest Success %'
-                  : 'Lowest Success %'}
+                  ? 'Highest Pass %'
+                  : 'Lowest Pass %'}
               </span>
             </button>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
-              <tr>
-                <th className="py-3 pl-5 pr-3 font-semibold text-slate-800 whitespace-nowrap sticky left-0 bg-slate-50 border-r border-slate-200 min-w-[220px]">
-                  Subject
-                </th>
-                {SUBJECT_MATRIX_GRADES.map((g) => (
-                  <th
-                    key={g}
-                    className={`py-3 px-2.5 font-semibold text-center whitespace-nowrap font-mono ${
-                      g === 'F'
-                        ? 'text-rose-700'
-                        : g === 'NE'
-                        ? 'text-amber-700'
-                        : g === 'NA'
-                        ? 'text-slate-500'
-                        : 'text-slate-800'
-                    }`}
-                    title={
-                      g === 'O' && analysis.hasSGrades
-                        ? 'Outstanding (O / legacy S)'
-                        : g === 'NA'
-                        ? 'Not Appeared / Absent (empty cells)'
-                        : g === 'NE'
-                        ? 'Not Eligible'
-                        : undefined
-                    }
+        {(isAllBatchesMultiMode
+          ? batchScopedSections.map((sec) => ({
+              key: sec.meta.batchKey,
+              meta: sec.meta,
+              items: sec.subjects,
+            }))
+          : [{ key: selectedBatch || 'SINGLE', meta: null, items: sortedSubjectSummaries }]
+        ).map((group, groupIdx) => (
+          <div key={group.key} className={groupIdx > 0 ? 'border-t-4 border-slate-200' : ''}>
+            {group.meta && (
+              <div className="px-5 py-3 bg-slate-100/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-baseline gap-2.5">
+                  <span className="text-sm font-semibold text-slate-900">{group.meta.batchLabel}</span>
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    {group.items.length} subject{group.items.length === 1 ? '' : 's'} · {group.meta.studentCount} students
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-xs">
+                  <span className="font-mono tabular-nums text-slate-700">
+                    Credits: <strong className="text-slate-900">{group.meta.totalCreditsAcquired.toLocaleString()}</strong> /{' '}
+                    {group.meta.totalCreditsRegistered.toLocaleString()}
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-emerald-700">
+                    Batch Pass %: {group.meta.semesterCreditPassPct}%
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-600 hidden sm:inline">
+                    Mean SGPA: {group.meta.avgSgpa.toFixed(2)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedBatch(group.meta!.batchKey);
+                      setSelectedGradeSubject('ALL_CORE');
+                      setPageIndex(0);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-white border border-blue-200 rounded hover:bg-blue-50 transition-colors cursor-pointer"
                   >
-                    {g === 'O' && analysis.hasSGrades ? 'O (S)' : g}
-                  </th>
-                ))}
-                <th className="py-3 pl-3 pr-5 font-semibold text-right text-slate-900 whitespace-nowrap border-l border-slate-200">
-                  Success %
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {sortedSubjectSummaries.map((subj) => (
-                <tr key={subj.code} className="hover:bg-slate-50/70">
-                  <td className="py-3 pl-5 pr-3 whitespace-nowrap sticky left-0 bg-white border-r border-slate-100">
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-mono font-semibold text-slate-900">{subj.code}</span>
-                      <span className="text-slate-700 font-medium">{subj.name}</span>
-                      <span className="text-[11px] font-mono text-slate-400">({subj.credits} Cr)</span>
-                    </div>
-                  </td>
+                    Isolate {group.meta.batchLabel}
+                  </button>
+                </div>
+              </div>
+            )}
 
-                  {SUBJECT_MATRIX_GRADES.map((g) => {
-                    const count = subj.matrixCounts[g] ?? 0;
-                    const colorClass =
-                      count === 0
-                        ? 'text-slate-300'
-                        : g === 'F'
-                        ? 'text-rose-700 font-semibold'
-                        : g === 'NE'
-                        ? 'text-amber-700 font-semibold'
-                        : g === 'NA'
-                        ? 'text-slate-500'
-                        : 'text-slate-800 font-medium';
-                    return (
-                      <td
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="py-3 pl-5 pr-3 font-semibold text-slate-800 whitespace-nowrap sticky left-0 bg-slate-50 border-r border-slate-200 min-w-[210px]">
+                      Subject
+                    </th>
+                    {SUBJECT_MATRIX_GRADES.map((g) => (
+                      <th
                         key={g}
-                        className={`py-3 px-2.5 text-center font-mono tabular-nums ${colorClass}`}
+                        className={`py-3 px-2 font-semibold text-center whitespace-nowrap font-mono ${
+                          g === 'F'
+                            ? 'text-rose-700'
+                            : g === 'X'
+                            ? 'text-purple-700'
+                            : g === 'W'
+                            ? 'text-slate-500'
+                            : g === 'NE'
+                            ? 'text-amber-700'
+                            : g === 'DX'
+                            ? 'text-orange-700'
+                            : 'text-slate-800'
+                        }`}
+                        title={
+                          g === 'O' && analysis.hasSGrades
+                            ? 'Outstanding (O / legacy S)'
+                            : g === 'P'
+                            ? 'Pass / Cleared Audit Course (Included in NCP)'
+                            : g === 'X'
+                            ? 'Result Withheld (Included in NCA)'
+                            : g === 'W'
+                            ? 'Withdrawn'
+                            : g === 'NE'
+                            ? 'Not Eligible'
+                            : g === 'DX'
+                            ? 'Attendance Shortage / Dropped (DX)'
+                            : undefined
+                        }
                       >
-                        {count}
-                      </td>
-                    );
-                  })}
-
-                  <td
-                    className="py-3 pl-3 pr-5 text-right whitespace-nowrap border-l border-slate-100"
-                    title={`${subj.passedCount} passed out of ${subj.appearedCount} appeared students (${subj.registeredCount} registered)`}
-                  >
-                    <span
-                      className={`font-mono tabular-nums font-semibold ${
-                        subj.passPctOfAppeared >= 85
-                          ? 'text-emerald-700'
-                          : subj.passPctOfAppeared < 60
-                          ? 'text-rose-700'
-                          : 'text-slate-900'
-                      }`}
+                        {g === 'O' && analysis.hasSGrades ? 'O (S)' : g}
+                      </th>
+                    ))}
+                    <th
+                      className="py-3 px-2.5 font-semibold text-center text-emerald-800 whitespace-nowrap font-mono border-l border-slate-200"
+                      title="No. of Candidates Passed (O, A+, A, B+, B, C, D, E, P)"
                     >
-                      {subj.passPctOfAppeared}%
-                    </span>
-                    <span className="ml-1.5 text-[11px] font-mono tabular-nums text-slate-400">
-                      ({subj.passedCount}/{subj.appearedCount})
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      NCP
+                    </th>
+                    <th
+                      className="py-3 px-2.5 font-semibold text-center text-slate-800 whitespace-nowrap font-mono"
+                      title="No. of Candidates Appeared (NCP + F + X)"
+                    >
+                      NCA
+                    </th>
+                    <th
+                      className="py-3 pl-3 pr-5 font-semibold text-right text-slate-900 whitespace-nowrap border-l border-slate-200"
+                      title="Subject-Wise Pass Percentage = NCP / NCA × 100"
+                    >
+                      Pass %
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {group.items.map((subj) => (
+                    <Fragment key={subj.code}>
+                      <tr className="hover:bg-slate-50/70">
+                        <td className="py-3 pl-5 pr-3 whitespace-nowrap sticky left-0 bg-white border-r border-slate-100">
+                          <div className="flex items-baseline gap-2">
+                            <span className="font-mono font-semibold text-slate-900">{subj.code}</span>
+                            <span className="text-slate-700 font-medium">{subj.name}</span>
+                            <span className="text-[11px] font-mono text-slate-400">({subj.credits} Cr)</span>
+                          </div>
+                        </td>
+
+                        {SUBJECT_MATRIX_GRADES.map((g) => {
+                          const count = subj.matrixCounts[g] ?? 0;
+                          const colorClass =
+                            count === 0
+                              ? 'text-slate-300'
+                              : g === 'F'
+                              ? 'text-rose-700 font-semibold'
+                              : g === 'X'
+                              ? 'text-purple-700 font-semibold'
+                              : g === 'W'
+                              ? 'text-slate-500 font-medium'
+                              : g === 'NE'
+                              ? 'text-amber-700 font-semibold'
+                              : g === 'DX'
+                              ? 'text-orange-700 font-semibold'
+                              : 'text-slate-800 font-medium';
+                          return (
+                            <td
+                              key={g}
+                              className={`py-3 px-2 text-center font-mono tabular-nums ${colorClass}`}
+                            >
+                              {count}
+                            </td>
+                          );
+                        })}
+
+                        <td
+                          className="py-3 px-2.5 text-center font-mono tabular-nums font-semibold text-emerald-700 border-l border-slate-100"
+                          title="No. of Candidates Passed"
+                        >
+                          {subj.passedCount}
+                        </td>
+
+                        <td
+                          className="py-3 px-2.5 text-center font-mono tabular-nums font-semibold text-slate-800"
+                          title="No. of Candidates Appeared"
+                        >
+                          {subj.appearedCount}
+                        </td>
+
+                        <td
+                          className="py-3 pl-3 pr-5 text-right whitespace-nowrap border-l border-slate-100"
+                          title={`Pass % = ${subj.passedCount} (NCP) ÷ ${subj.appearedCount} (NCA) × 100`}
+                        >
+                          <span
+                            className={`font-mono tabular-nums font-semibold ${
+                              subj.passPctOfAppeared >= 85
+                                ? 'text-emerald-700'
+                                : subj.passPctOfAppeared < 60
+                                ? 'text-rose-700'
+                                : 'text-slate-900'
+                            }`}
+                          >
+                            {subj.passPctOfAppeared}%
+                          </span>
+                        </td>
+                      </tr>
+                    </Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ))}
 
         <div className="px-5 py-3 bg-slate-50/70 border-t border-slate-200 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between text-[11px] text-slate-500">
           <span>
-            Passing grades: <strong className="text-slate-700">O, A+, A, B+, B, C+, C, D</strong> (all grades except F, NE, NA).
+            <strong className="text-slate-700">NCP</strong> = Passed (O, A+, A, B+, B, C, D, E, P) ·{' '}
+            <strong className="text-slate-700">X</strong> = Withheld · <strong className="text-slate-700">W</strong> = Withdrawn ·{' '}
+            <strong className="text-slate-700">NE</strong> = Not Eligible · <strong className="text-slate-700">DX</strong> = Dropped
           </span>
           <span>
-            Success % = Passed ÷ Appeared (Passed + F) × 100
+            <strong className="text-slate-700">Pass %</strong> = NCP ÷ NCA (Appeared) × 100
           </span>
         </div>
       </section>
@@ -759,7 +1021,7 @@ export function ResultAnalysis({
                     <div className="space-y-3">
                       <div>
                         <h3 className="text-sm font-semibold text-slate-900">
-                          Visual Grade Distribution (O through D, F, NE, NA)
+                          Visual Grade Distribution (O through P, X, W, NE, DX)
                         </h3>
                         <p className="text-xs text-slate-500 mt-0.5">
                           Inspect letter grade counts across all core courses or isolate any single subject.
@@ -1168,7 +1430,13 @@ export function ResultAnalysis({
                         </td>
                         <td className="py-2 pr-4 text-slate-800">{item.meaning}</td>
                         <td className="py-2 pr-4 font-mono tabular-nums text-slate-600">{item.points}</td>
-                        <td className="py-2 text-slate-600 capitalize">{item.outcome}</td>
+                        <td className="py-2 text-slate-600">
+                          {item.outcome === 'ne'
+                            ? 'Not Eligible'
+                            : item.outcome === 'dx'
+                            ? 'Dropped (DX)'
+                            : item.outcome.charAt(0).toUpperCase() + item.outcome.slice(1)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

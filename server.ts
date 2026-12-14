@@ -59,7 +59,7 @@ export async function createAppServer() {
   });
 
   app.post('/api/datasets/upload', (req, res) => {
-    upload.single('file')(req, res, (uploadErr) => {
+    upload.single('file')(req, res, async (uploadErr) => {
       if (uploadErr) {
         return res.status(400).json({
           error: uploadErr instanceof Error ? uploadErr.message : 'File upload failed.',
@@ -67,13 +67,15 @@ export async function createAppServer() {
       }
       try {
         if (!req.file) {
-          return res.status(400).json({ error: 'No file provided. Please upload a CSV or XLSX file.' });
+          return res.status(400).json({ error: 'No file provided. Please upload a CSV, XLSX, or PDF file.' });
         }
-        const allowedExt = /\.(csv|tsv|xlsx|xls)$/i;
+        const allowedExt = /\.(csv|tsv|xlsx|xls|pdf)$/i;
         if (!allowedExt.test(req.file.originalname)) {
-          return res.status(400).json({ error: 'Unsupported file format. Upload .csv, .tsv, .xlsx, or .xls.' });
+          return res.status(400).json({ error: 'Unsupported file format. Upload .csv, .tsv, .xlsx, .xls, or .pdf.' });
         }
-        const dataset = sqliteEngine.importUploadedFile(req.file.originalname, req.file.buffer);
+        const dataset = /\.pdf$/i.test(req.file.originalname)
+          ? await sqliteEngine.importUploadedPdfFile(req.file.originalname, req.file.buffer)
+          : sqliteEngine.importUploadedFile(req.file.originalname, req.file.buffer);
         return res.status(201).json({ dataset });
       } catch (err) {
         return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });

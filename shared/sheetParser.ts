@@ -114,6 +114,46 @@ function buildMergeLookup(sheet: XLSX.WorkSheet): Map<string, string> {
   return map;
 }
 
+function rowHasSubheaderTokens(row: unknown[], maxCols: number): boolean {
+  let subTokenCount = 0;
+  for (let c = 0; c < maxCols; c++) {
+    const txt = cellToTrimmedString(row[c]);
+    if (txt && normalizeSubheaderToken(txt)) {
+      subTokenCount++;
+    }
+  }
+  return subTokenCount >= 2;
+}
+
+function rowCourseCodeHits(row: unknown[], maxCols: number): number {
+  let hits = 0;
+  for (let c = 0; c < maxCols; c++) {
+    const txt = cellToTrimmedString(row[c]);
+    if (txt && /\b(?:\d{2}|[a-z]\d{2})[a-z]{1,6}\s*-?\s*\d{2,4}[a-z0-9]*\b/i.test(txt)) {
+      hits++;
+    }
+  }
+  return hits;
+}
+
+function fillMergedRow(
+  rawRow: unknown[],
+  origRowIdx: number,
+  maxCols: number,
+  mergeLookup: Map<string, string>
+): string[] {
+  const out: string[] = [];
+  for (let c = 0; c < maxCols; c++) {
+    let val = cellToTrimmedString(rawRow[c]);
+    if (!val) {
+      const mergedVal = mergeLookup.get(`${origRowIdx}:${c}`);
+      if (mergedVal) val = mergedVal;
+    }
+    out.push(val);
+  }
+  return out;
+}
+
 export function extractCleanRowsFromSheet(sheet: XLSX.WorkSheet): Array<Record<string, unknown>> {
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
@@ -136,8 +176,8 @@ export function extractCleanRowsFromSheet(sheet: XLSX.WorkSheet): Array<Record<s
 
   if (nonEmptyMatrixIndices.length === 0) return [];
 
-  // Scan top candidate non-empty rows to locate the true header row (skips MSRIT title banners)
-  const scanLimit = Math.min(nonEmptyMatrixIndices.length, 12);
+  // Scan top candidate non-empty rows to locate the primary header row (skips MSRIT title banners)
+  const scanLimit = Math.min(nonEmptyMatrixIndices.length, 14);
   let bestPos = 0;
   let bestScore = -Infinity;
 
@@ -145,7 +185,6 @@ export function extractCleanRowsFromSheet(sheet: XLSX.WorkSheet): Array<Record<s
     const r = nonEmptyMatrixIndices[i];
     const row = matrix[r] ?? [];
     const score = scoreHeaderCandidate(row, maxCols);
-    // Keep row 0 if it already looks like a clean flat CSV/Excel header unless a later row clearly dominates
     if (i === 0) {
       bestScore = score;
       bestPos = 0;
@@ -155,65 +194,77 @@ export function extractCleanRowsFromSheet(sheet: XLSX.WorkSheet): Array<Record<s
     }
   }
 
-  const headerOrigRowIdx = nonEmptyMatrixIndices[bestPos];
-  const headerRow = [...(matrix[headerOrigRowIdx] ?? [])];
   const mergeLookup = buildMergeLookup(sheet);
 
-  // Fill merged cells horizontally in headerRow
-  for (let c = 0; c < maxCols; c++) {
-    if (cellToTrimmedString(headerRow[c]) === '') {
-      const mergedVal = mergeLookup.get(`${headerOrigRowIdx}:${c}`);
-      if (mergedVal) {
-        headerRow[c] = mergedVal;
-      }
-    }
-  }
-
-  // Detect optional merged two-row MSRIT subheader row (e.g. CS41 | [blank] over GR | GP)
-  let dataStartPos = bestPos + 1;
-  let hasSubHeader = false;
-  let subHeaderRow: unknown[] = [];
+  // Determine if headers span 1 row, 2 rows (Subject + GR/GP), or 3 rows (Code + Subject Name + GR/GP)
+  const headerPosList: number[] = [bestPos];
+  let subHeaderPos: number | null = null;
 
   if (bestPos + 1 < nonEmptyMatrixIndices.length) {
-    const nextOrigRowIdx = nonEmptyMatrixIndices[bestPos + 1];
-    const candidateSub = matrix[nextOrigRowIdx] ?? [];
-    let subTokenCount = 0;
-    for (let c = 0; c < maxCols; c++) {
-      const txt = cellToTrimmedString(candidateSub[c]);
-      if (txt && normalizeSubheaderToken(txt)) {
-        subTokenCount++;
+    const nextRow = matrix[nonEmptyMatrixIndices[bestPos + 1]] ?? [];
+    if (rowHasSubheaderTokens(nextRow, maxCols)) {
+      subHeaderPos = bestPos + 1;
+      // Check if row right above bestPos contains course codes (e.g. 24CS41, 23CS41) aligned over subject names
+      if (bestPos > 0) {
+        const prevRow = matrix[nonEmptyMatrixIndices[bestPos - 1]] ?? [];
+        if (rowCourseCodeHits(prevRow, maxCols) >= 2 && rowCourseCodeHits(matrix[nonEmptyMatrixIndices[bestPos]] ?? [], maxCols) === 0) {
+          headerPosList.unshift(bestPos - 1);
+        }
       }
-    }
-    if (subTokenCount >= 2) {
-      hasSubHeader = true;
-      subHeaderRow = candidateSub;
-      dataStartPos = bestPos + 2;
+    } else if (bestPos + 2 < nonEmptyMatrixIndices.length) {
+      const thirdRow = matrix[nonEmptyMatrixIndices[bestPos + 2]] ?? [];
+      if (rowHasSubheaderTokens(thirdRow, maxCols)) {
+        headerPosList.push(bestPos + 1);
+        subHeaderPos = bestPos + 2;
+      }
     }
   }
 
+  const dataStartPos = subHeaderPos !== null ? subHeaderPos + 1 : bestPos + 1;
   if (dataStartPos >= nonEmptyMatrixIndices.length) {
     return [];
   }
 
-  // Forward-fill parent header across unlabeled sibling columns when a subheader specifies GR / GP / Credits
+  const parentRows = headerPosList.map((pos) => {
+    const origIdx = nonEmptyMatrixIndices[pos];
+    return fillMergedRow(matrix[origIdx] ?? [], origIdx, maxCols, mergeLookup);
+  });
+  const subHeaderRow = subHeaderPos !== null
+    ? fillMergedRow(matrix[nonEmptyMatrixIndices[subHeaderPos]] ?? [], nonEmptyMatrixIndices[subHeaderPos], maxCols, mergeLookup)
+    : [];
+
+  // Forward-fill parent header layers across unlabeled sibling columns when a subheader specifies GR / GP / Credits
+  const lastParents = parentRows.map(() => '');
   const finalHeaders: string[] = [];
   const usedNames = new Set<string>();
-  let lastParentHeader = '';
 
   for (let c = 0; c < maxCols; c++) {
-    let top = cellToTrimmedString(headerRow[c]);
-    const subRaw = hasSubHeader ? cellToTrimmedString(subHeaderRow[c]) : '';
+    const subRaw = subHeaderPos !== null ? (subHeaderRow[c] ?? '') : '';
     const subNorm = subRaw ? normalizeSubheaderToken(subRaw) ?? subRaw : '';
 
-    if (top) {
-      lastParentHeader = top;
-    } else if (hasSubHeader && subNorm && lastParentHeader) {
-      top = lastParentHeader;
+    const layerParts: string[] = [];
+    for (let layer = 0; layer < parentRows.length; layer++) {
+      let cellTxt = parentRows[layer][c] ?? '';
+      if (cellTxt) {
+        lastParents[layer] = cellTxt;
+      } else if (subHeaderPos !== null && subNorm && lastParents[layer]) {
+        cellTxt = lastParents[layer];
+      }
+      if (cellTxt && !layerParts.some((p) => p.toLowerCase() === cellTxt.toLowerCase())) {
+        layerParts.push(cellTxt);
+      }
     }
 
+    // Put course code part first if a separate layer has the code while an earlier layer has only title
+    layerParts.sort((a, b) => {
+      const aCode = /\b(?:\d{2}|[a-z]\d{2})?[a-z]{1,6}\s*-?\s*\d{2,4}[a-z0-9]*\b/i.test(a) ? 0 : 1;
+      const bCode = /\b(?:\d{2}|[a-z]\d{2})?[a-z]{1,6}\s*-?\s*\d{2,4}[a-z0-9]*\b/i.test(b) ? 0 : 1;
+      return aCode - bCode;
+    });
+
+    const top = layerParts.join(' ').trim();
     let combined = '';
     if (top && subNorm) {
-      // Avoid doubling e.g. "CS41 Grade" + "Grade"
       if (top.toLowerCase().endsWith(subNorm.toLowerCase())) {
         combined = top;
       } else {
@@ -264,7 +315,18 @@ export function extractCleanRowsFromSheet(sheet: XLSX.WorkSheet): Array<Record<s
       obj[key] = val;
     }
 
-    if (hasValue) {
+    if (!hasValue) continue;
+
+    // Skip repeated page headers / LTPS credit lines when an Excel workbook was exported from a multi-page PDF
+    const cellStrings = Object.values(obj)
+      .map((v) => (v === null || v === undefined ? '' : String(v).trim()))
+      .filter(Boolean);
+    const isRepeatedHeaderRow =
+      cellStrings.some((s) => /^usn$/i.test(s) || /^sl\.?\s*no\.?$/i.test(s)) ||
+      cellStrings.filter((s) => /^(gr|gp)$/i.test(s)).length >= 2 ||
+      cellStrings.filter((s) => /^\d+:\d+:\d+:\d+$/.test(s)).length >= 2;
+
+    if (!isRepeatedHeaderRow) {
       cleanRows.push(obj);
     }
   }
